@@ -14,7 +14,7 @@ stray event literal cannot compile.
 
 | Symbol | Description |
 | --- | --- |
-| `WEBHOOK_EVENTS` | `readonly` tuple of the 28 canonical events, in declaration order. |
+| `WEBHOOK_EVENTS` | `readonly` tuple of the 35 canonical events, in declaration order. |
 | `WebhookEvent` | The string-literal union (`= WEBHOOK_EVENTS[number]`). |
 | `EXACT_REGISTRY` | `Record<WebhookEvent, WebhookEventEntry>` — per-key lifecycle metadata. |
 | `WebhookEventEntry` / `WebhookEventLifecycle` | Row shape + `"active" \| "reserved"`. |
@@ -22,6 +22,9 @@ stray event literal cannot compile.
 | `isCanonicalWebhookEvent(raw)` | Runtime type guard. |
 | `WEBHOOK_EVENT_FOLDS` | `Record<string, WebhookEvent>` — the 8 legacy→canonical folds (every target ∈ the 28). |
 | `normalizeWebhookEvent(raw)` | `WebhookEvent \| null` — trim → canonical-passthrough → fold → `null`. |
+| `PRODUCT_DATA_DELETION_DUE_EVENT` | `"billing.product_data_deletion_due"` (v0.11.0). |
+| `ProductDataDeletionDueData` / `PRODUCT_DATA_DELETION_PRODUCTS` | That event's delivery `data`: `{ tenantId, product: "pathfinder-pro" \| "check-your-rate" \| "refi-radar", reason, dueAt, productDeletionId, keepForProducts: string[], held }`. |
+| `parseProductDataDeletionDueData(raw)` | The body, or `null` when it is not that shape (a receiver ignores `null` and deletes nothing). |
 
 ## Normalizer
 
@@ -55,11 +58,24 @@ event, **not** in the canonical 28, D-K2-gated).
 
 ## Lifecycle
 
-- **`active` (21)** — emitted by a live Rello code path.
+- **`active` (28)** — emitted by a live Rello code path.
 - **`reserved` (7)** — the "phantom-7": subscribable but emitted by nothing
   today (`lead.scored`, `task.created`, `task.completed`, `messaging.delivered`,
   `messaging.bounced`, `thread.created`, `thread.archived`). Retained — a tenant
   may already subscribe — never deleted.
+
+## `billing.product_data_deletion_due` (v0.11.0)
+
+Rello is the one clock for deleting a tenant's Customer Data after a
+PathfinderPro product ends. When Rello's ProductDeletion for `pathfinder-pro`,
+`check-your-rate` or `refi-radar` executes, Rello sends this event to
+PathfinderPro only, on the signed billing envelope
+(`{ id, type, tenantId, occurredAt, data }`) its `POST /api/webhooks/rello`
+verifies. `held: true`: a deletion hold is set, record it and delete nothing;
+Rello sends again (a new envelope `id`, the same `productDeletionId`) with
+`held: false` when the deletion executes after the hold lifts. A restore before
+execution sends nothing. PathfinderPro reports its outcome to Rello's
+`POST /api/v1/pathfinder-pro/product-data-deleted`.
 
 ## Scope
 

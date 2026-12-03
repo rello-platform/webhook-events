@@ -7,13 +7,17 @@ import {
   isCanonicalWebhookEvent,
   WEBHOOK_EVENT_FOLDS,
   normalizeWebhookEvent,
+  PRODUCT_DATA_DELETION_DUE_EVENT,
+  PRODUCT_DATA_DELETION_PRODUCTS,
+  parseProductDataDeletionDueData,
 } from "../dist/index.js";
 
 // The canonical set = the original 28 (verbatim from Rello webhook-events.ts @
 // d4a870fe) + RATE-ENGINE `rate.changed` + PHONE-DISCONNECTED + OVEN-REFERRAL +
 // REHOME `home_purchased` (buy-side) + REHOME `home_sold` (sell-side) +
-// RATES `rates.refreshed` (a tenant's own rates changed) = 34.
-const EXPECTED_34 = [
+// RATES `rates.refreshed` (a tenant's own rates changed) +
+// PRODUCT-DELETION `billing.product_data_deletion_due` (Rello tells PathfinderPro to delete) = 35.
+const EXPECTED_35 = [
   "lead.created",
   "lead.updated",
   "lead.deleted",
@@ -61,6 +65,9 @@ const EXPECTED_34 = [
   // tenant's borrower-facing rates changed; Rello fans it out. Home Scout
   // subscribes (Rate Watch re-prices saved scenarios).
   "rates.refreshed",
+  // PRODUCT-DELETION (+1, v0.11.0, Platform KA prompt 2753): Rello tells
+  // PathfinderPro a product deletion reached its data (held or delete now).
+  "billing.product_data_deletion_due",
 ];
 
 // The phantom-7 — allowlisted but never emitted (SPEC OQ-1).
@@ -74,9 +81,9 @@ const EXPECTED_RESERVED = [
   "thread.archived",
 ];
 
-describe("WEBHOOK_EVENTS — canonical 34, byte-identical & ordered", () => {
-  it("is exactly the 34 events in declaration order", () => {
-    assert.deepEqual([...WEBHOOK_EVENTS], EXPECTED_34);
+describe("WEBHOOK_EVENTS — canonical 35, byte-identical & ordered", () => {
+  it("is exactly the 35 events in declaration order", () => {
+    assert.deepEqual([...WEBHOOK_EVENTS], EXPECTED_35);
   });
   it("has no duplicates", () => {
     assert.equal(new Set(WEBHOOK_EVENTS).size, WEBHOOK_EVENTS.length);
@@ -85,7 +92,7 @@ describe("WEBHOOK_EVENTS — canonical 34, byte-identical & ordered", () => {
 
 describe("EXACT_REGISTRY — per-key completeness & lifecycle partition", () => {
   it("has exactly one row per canonical event (no missing, no stray)", () => {
-    assert.deepEqual(Object.keys(EXACT_REGISTRY).sort(), [...EXPECTED_34].sort());
+    assert.deepEqual(Object.keys(EXACT_REGISTRY).sort(), [...EXPECTED_35].sort());
   });
   it("each row's `event` matches its key", () => {
     for (const [key, entry] of Object.entries(EXACT_REGISTRY)) {
@@ -107,14 +114,14 @@ describe("EXACT_REGISTRY — per-key completeness & lifecycle partition", () => 
       .sort();
     assert.deepEqual(reserved, [...EXPECTED_RESERVED].sort());
   });
-  it("partitions 27 active / 7 reserved", () => {
+  it("partitions 28 active / 7 reserved", () => {
     const active = Object.values(EXACT_REGISTRY).filter(
       (e) => e.lifecycle === "active",
     );
     const reserved = Object.values(EXACT_REGISTRY).filter(
       (e) => e.lifecycle === "reserved",
     );
-    assert.equal(active.length, 27);
+    assert.equal(active.length, 28);
     assert.equal(reserved.length, 7);
   });
 });
@@ -152,13 +159,13 @@ describe("rello.home_sold — REHOME between-homes registration (v0.8.0)", () =>
 
 describe("CANONICAL_WEBHOOK_EVENT_SET + isCanonicalWebhookEvent", () => {
   it("set mirrors the union exactly", () => {
-    assert.equal(CANONICAL_WEBHOOK_EVENT_SET.size, 34);
-    for (const e of EXPECTED_34) {
+    assert.equal(CANONICAL_WEBHOOK_EVENT_SET.size, 35);
+    for (const e of EXPECTED_35) {
       assert.ok(CANONICAL_WEBHOOK_EVENT_SET.has(e), `set missing ${e}`);
     }
   });
   it("guard accepts every canonical event (incl. reserved)", () => {
-    for (const e of EXPECTED_34) {
+    for (const e of EXPECTED_35) {
       assert.equal(isCanonicalWebhookEvent(e), true, `guard rejected ${e}`);
     }
   });
@@ -220,7 +227,7 @@ describe("normalizeWebhookEvent — deterministic legacy → canonical folds", (
   });
 
   it("a canonical input normalizes to itself (incl. reserved)", () => {
-    for (const e of EXPECTED_34) {
+    for (const e of EXPECTED_35) {
       assert.equal(normalizeWebhookEvent(e), e, `${e} should be unchanged`);
     }
   });
@@ -262,5 +269,65 @@ describe("rates.refreshed — a tenant's rates changed (v0.10.0, Platform KA pro
   it("normalizes to itself and is distinct from rate.changed", () => {
     assert.equal(normalizeWebhookEvent("rates.refreshed"), "rates.refreshed");
     assert.notEqual(normalizeWebhookEvent("rates.refreshed"), "rate.changed");
+  });
+});
+
+describe("billing.product_data_deletion_due — Rello tells PathfinderPro to delete (v0.11.0, Platform KA prompt 2753)", () => {
+  const good = {
+    tenantId: "tenant_1",
+    product: "pathfinder-pro",
+    reason: "export_window_end",
+    dueAt: "2026-12-31T00:00:00.000Z",
+    productDeletionId: "pd_1",
+    keepForProducts: [],
+    held: false,
+  };
+
+  it("is a canonical, active event, and the exported constant is its literal", () => {
+    assert.equal(PRODUCT_DATA_DELETION_DUE_EVENT, "billing.product_data_deletion_due");
+    assert.equal(isCanonicalWebhookEvent("billing.product_data_deletion_due"), true);
+    assert.ok(CANONICAL_WEBHOOK_EVENT_SET.has("billing.product_data_deletion_due"));
+    const entry = EXACT_REGISTRY["billing.product_data_deletion_due"];
+    assert.ok(entry, "no EXACT_REGISTRY row");
+    assert.equal(entry.event, "billing.product_data_deletion_due");
+    assert.equal(entry.lifecycle, "active");
+    assert.equal(normalizeWebhookEvent("billing.product_data_deletion_due"), "billing.product_data_deletion_due");
+  });
+
+  it("names exactly the three PathfinderPro products", () => {
+    assert.deepEqual([...PRODUCT_DATA_DELETION_PRODUCTS], ["pathfinder-pro", "check-your-rate", "refi-radar"]);
+  });
+
+  it("parses the agreed body, held true and false, and keeps keepForProducts", () => {
+    assert.deepEqual(parseProductDataDeletionDueData(good), good);
+    const held = { ...good, product: "check-your-rate", held: true, keepForProducts: ["pathfinder-pro"] };
+    assert.deepEqual(parseProductDataDeletionDueData(held), held);
+  });
+
+  it("drops keys outside the body (the result is the agreed shape only)", () => {
+    assert.deepEqual(parseProductDataDeletionDueData({ ...good, extra: "x" }), good);
+  });
+
+  it("refuses an unknown product, a missing or wrong-typed field, or a non-object (never read as delete-everything)", () => {
+    const bad = [
+      null,
+      undefined,
+      "x",
+      [],
+      { ...good, product: "rello" },
+      { ...good, product: undefined },
+      { ...good, tenantId: "" },
+      { ...good, tenantId: 1 },
+      { ...good, productDeletionId: "" },
+      { ...good, reason: "" },
+      { ...good, dueAt: "not a date" },
+      { ...good, dueAt: undefined },
+      { ...good, held: "false" },
+      { ...good, held: undefined },
+      { ...good, keepForProducts: "pathfinder-pro" },
+      { ...good, keepForProducts: [1] },
+      { ...good, keepForProducts: [""] },
+    ];
+    for (const b of bad) assert.equal(parseProductDataDeletionDueData(b), null, `accepted ${JSON.stringify(b)}`);
   });
 });
