@@ -118,6 +118,19 @@ export const WEBHOOK_EVENTS = [
   // `data` is { relloTenantId, occurredAt, seq, lenderIds[], effectiveAt } and
   // carries no rates; the receiver reads current rates itself.
   "rates.refreshed",
+  // PRODUCT-DELETION (v0.11.0, Platform KA prompt 2753; contract agreed with the
+  // PFP Gateway KA 2026-12-03) — Rello is the one clock for deleting a tenant's
+  // Customer Data after a PathfinderPro product ends (the 30-day export window,
+  // or day 37 of a failed payment). When Rello's ProductDeletion for one of the
+  // PathfinderPro products executes, Rello sends this event to PathfinderPro
+  // only, on the signed billing envelope its POST /api/webhooks/rello already
+  // verifies. `held: true` = a deletion hold is set: record it, delete nothing;
+  // Rello sends again (a new envelope, the same productDeletionId) with
+  // `held: false` when the deletion executes after the hold lifts. A restore
+  // before execution sends nothing. Delivery `data` is
+  // `ProductDataDeletionDueData` below. PathfinderPro reports its outcome to
+  // Rello's POST /api/v1/pathfinder-pro/product-data-deleted.
+  "billing.product_data_deletion_due",
 ] as const;
 
 /** The canonical outbound webhook event type — byte-identical to today's 28. */
@@ -230,6 +243,12 @@ export const EXACT_REGISTRY: Record<WebhookEvent, WebhookEventEntry> = {
     event: "rates.refreshed",
     lifecycle: "active",
   },
+  // PRODUCT-DELETION — Rello-emitted to PathfinderPro only when a ProductDeletion
+  // for a PathfinderPro product executes (held, then not held).
+  "billing.product_data_deletion_due": {
+    event: "billing.product_data_deletion_due",
+    lifecycle: "active",
+  },
 };
 
 /**
@@ -305,4 +324,66 @@ export function normalizeWebhookEvent(raw: string): WebhookEvent | null {
     return trimmed;
   }
   return WEBHOOK_EVENT_FOLDS[trimmed] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// billing.product_data_deletion_due — the delivery body (v0.11.0)
+// ---------------------------------------------------------------------------
+
+/** The event literal, typed as a canonical event. */
+export const PRODUCT_DATA_DELETION_DUE_EVENT = "billing.product_data_deletion_due" as const satisfies WebhookEvent;
+
+/** The products whose data lives in PathfinderPro: the main plan and its two add-ons. */
+export const PRODUCT_DATA_DELETION_PRODUCTS = ["pathfinder-pro", "check-your-rate", "refi-radar"] as const;
+export type ProductDataDeletionProduct = (typeof PRODUCT_DATA_DELETION_PRODUCTS)[number];
+
+/**
+ * The `data` of a `billing.product_data_deletion_due` delivery. The envelope
+ * around it is the billing one: `{ id, type, tenantId, occurredAt, data }`;
+ * `id` is new on every send, `productDeletionId` is the same on both sends.
+ */
+export interface ProductDataDeletionDueData {
+  /** Rello's tenant id (PathfinderPro keys its tenants by it). */
+  tenantId: string;
+  /** The product whose data is due for deletion. */
+  product: ProductDataDeletionProduct;
+  /** Why: "export_window_end" or "failed_payment_day_37" today. */
+  reason: string;
+  /** When the deletion became due (ISO 8601). */
+  dueAt: string;
+  /** Rello's ProductDeletion id: PathfinderPro's idempotency key, and the id it reports back with. */
+  productDeletionId: string;
+  /** Products the tenant still holds whose data PathfinderPro must keep (empty when none). */
+  keepForProducts: string[];
+  /** True while a deletion hold is set: record the deletion as held and delete nothing. */
+  held: boolean;
+}
+
+function nonEmptyString(v: unknown): v is string {
+  return typeof v === "string" && v.trim() !== "";
+}
+
+/**
+ * The body, or `null` when it is not the agreed shape (an unknown product, a
+ * missing or wrong-typed field, an unparseable dueAt). A receiver ignores a
+ * `null` with a log and deletes nothing: an unreadable body is never read as
+ * "delete everything". Keys outside the shape are dropped.
+ */
+export function parseProductDataDeletionDueData(raw: unknown): ProductDataDeletionDueData | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (!nonEmptyString(r.tenantId) || !nonEmptyString(r.reason) || !nonEmptyString(r.productDeletionId)) return null;
+  if (typeof r.product !== "string" || !(PRODUCT_DATA_DELETION_PRODUCTS as readonly string[]).includes(r.product)) return null;
+  if (!nonEmptyString(r.dueAt) || Number.isNaN(Date.parse(r.dueAt))) return null;
+  if (typeof r.held !== "boolean") return null;
+  if (!Array.isArray(r.keepForProducts) || !r.keepForProducts.every(nonEmptyString)) return null;
+  return {
+    tenantId: r.tenantId,
+    product: r.product as ProductDataDeletionProduct,
+    reason: r.reason,
+    dueAt: r.dueAt,
+    productDeletionId: r.productDeletionId,
+    keepForProducts: [...(r.keepForProducts as string[])],
+    held: r.held,
+  };
 }
