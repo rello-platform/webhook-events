@@ -10,14 +10,17 @@ import {
   PRODUCT_DATA_DELETION_DUE_EVENT,
   PRODUCT_DATA_DELETION_PRODUCTS,
   parseProductDataDeletionDueData,
+  LEAD_MOVED_EVENT,
+  parseLeadMovedData,
 } from "../dist/index.js";
 
 // The canonical set = the original 28 (verbatim from Rello webhook-events.ts @
 // d4a870fe) + RATE-ENGINE `rate.changed` + PHONE-DISCONNECTED + OVEN-REFERRAL +
 // REHOME `home_purchased` (buy-side) + REHOME `home_sold` (sell-side) +
 // RATES `rates.refreshed` (a tenant's own rates changed) +
-// PRODUCT-DELETION `billing.product_data_deletion_due` (Rello tells PathfinderPro to delete) = 35.
-const EXPECTED_35 = [
+// PRODUCT-DELETION `billing.product_data_deletion_due` (Rello tells PathfinderPro to delete) +
+// RE-6 `lead.moved` (a lead copied to another tenant before its original is removed) = 36.
+const EXPECTED_36 = [
   "lead.created",
   "lead.updated",
   "lead.deleted",
@@ -68,6 +71,9 @@ const EXPECTED_35 = [
   // PRODUCT-DELETION (+1, v0.11.0, Platform KA prompt 2753): Rello tells
   // PathfinderPro a product deletion reached its data (held or delete now).
   "billing.product_data_deletion_due",
+  // RE-6 (+1, v0.12.0, Home Insight KA 1137): a sponsored agent's own lead was
+  // copied into the agent's own tenant; the original is removed after delivery.
+  "lead.moved",
 ];
 
 // The phantom-7 — allowlisted but never emitted (SPEC OQ-1).
@@ -81,9 +87,9 @@ const EXPECTED_RESERVED = [
   "thread.archived",
 ];
 
-describe("WEBHOOK_EVENTS — canonical 35, byte-identical & ordered", () => {
-  it("is exactly the 35 events in declaration order", () => {
-    assert.deepEqual([...WEBHOOK_EVENTS], EXPECTED_35);
+describe("WEBHOOK_EVENTS — canonical 36, byte-identical & ordered", () => {
+  it("is exactly the 36 events in declaration order", () => {
+    assert.deepEqual([...WEBHOOK_EVENTS], EXPECTED_36);
   });
   it("has no duplicates", () => {
     assert.equal(new Set(WEBHOOK_EVENTS).size, WEBHOOK_EVENTS.length);
@@ -92,7 +98,7 @@ describe("WEBHOOK_EVENTS — canonical 35, byte-identical & ordered", () => {
 
 describe("EXACT_REGISTRY — per-key completeness & lifecycle partition", () => {
   it("has exactly one row per canonical event (no missing, no stray)", () => {
-    assert.deepEqual(Object.keys(EXACT_REGISTRY).sort(), [...EXPECTED_35].sort());
+    assert.deepEqual(Object.keys(EXACT_REGISTRY).sort(), [...EXPECTED_36].sort());
   });
   it("each row's `event` matches its key", () => {
     for (const [key, entry] of Object.entries(EXACT_REGISTRY)) {
@@ -114,14 +120,14 @@ describe("EXACT_REGISTRY — per-key completeness & lifecycle partition", () => 
       .sort();
     assert.deepEqual(reserved, [...EXPECTED_RESERVED].sort());
   });
-  it("partitions 28 active / 7 reserved", () => {
+  it("partitions 29 active / 7 reserved", () => {
     const active = Object.values(EXACT_REGISTRY).filter(
       (e) => e.lifecycle === "active",
     );
     const reserved = Object.values(EXACT_REGISTRY).filter(
       (e) => e.lifecycle === "reserved",
     );
-    assert.equal(active.length, 28);
+    assert.equal(active.length, 29);
     assert.equal(reserved.length, 7);
   });
 });
@@ -159,13 +165,13 @@ describe("rello.home_sold — REHOME between-homes registration (v0.8.0)", () =>
 
 describe("CANONICAL_WEBHOOK_EVENT_SET + isCanonicalWebhookEvent", () => {
   it("set mirrors the union exactly", () => {
-    assert.equal(CANONICAL_WEBHOOK_EVENT_SET.size, 35);
-    for (const e of EXPECTED_35) {
+    assert.equal(CANONICAL_WEBHOOK_EVENT_SET.size, 36);
+    for (const e of EXPECTED_36) {
       assert.ok(CANONICAL_WEBHOOK_EVENT_SET.has(e), `set missing ${e}`);
     }
   });
   it("guard accepts every canonical event (incl. reserved)", () => {
-    for (const e of EXPECTED_35) {
+    for (const e of EXPECTED_36) {
       assert.equal(isCanonicalWebhookEvent(e), true, `guard rejected ${e}`);
     }
   });
@@ -227,7 +233,7 @@ describe("normalizeWebhookEvent — deterministic legacy → canonical folds", (
   });
 
   it("a canonical input normalizes to itself (incl. reserved)", () => {
-    for (const e of EXPECTED_35) {
+    for (const e of EXPECTED_36) {
       assert.equal(normalizeWebhookEvent(e), e, `${e} should be unchanged`);
     }
   });
@@ -329,5 +335,52 @@ describe("billing.product_data_deletion_due — Rello tells PathfinderPro to del
       { ...good, keepForProducts: [""] },
     ];
     for (const b of bad) assert.equal(parseProductDataDeletionDueData(b), null, `accepted ${JSON.stringify(b)}`);
+  });
+});
+
+describe("lead.moved — a lead copied into another tenant before its original is removed (v0.12.0, RE-6, Home Insight KA 1137)", () => {
+  const good = {
+    oldLeadId: "lead_old",
+    newLeadId: "lead_new",
+    fromTenantId: "tenant_lo",
+    toTenantId: "tenant_agent",
+    sponsorshipId: "sp_1",
+    movedAt: "2026-12-17T05:00:00.000Z",
+  };
+
+  it("is a canonical, active event, and the exported constant is its literal", () => {
+    assert.equal(LEAD_MOVED_EVENT, "lead.moved");
+    assert.equal(isCanonicalWebhookEvent("lead.moved"), true);
+    assert.ok(CANONICAL_WEBHOOK_EVENT_SET.has("lead.moved"));
+    const entry = EXACT_REGISTRY["lead.moved"];
+    assert.ok(entry, "no EXACT_REGISTRY row");
+    assert.equal(entry.event, "lead.moved");
+    assert.equal(entry.lifecycle, "active");
+    assert.equal(normalizeWebhookEvent("lead.moved"), "lead.moved");
+  });
+
+  it("parses the agreed body and drops keys outside it", () => {
+    assert.deepEqual(parseLeadMovedData(good), good);
+    assert.deepEqual(parseLeadMovedData({ ...good, extra: "x" }), good);
+  });
+
+  it("refuses a missing, empty or wrong-typed field, the same tenant twice, the same lead twice, or a non-object", () => {
+    const bad = [
+      null,
+      undefined,
+      "x",
+      [],
+      { ...good, oldLeadId: "" },
+      { ...good, oldLeadId: 1 },
+      { ...good, newLeadId: undefined },
+      { ...good, fromTenantId: "" },
+      { ...good, toTenantId: undefined },
+      { ...good, sponsorshipId: "" },
+      { ...good, movedAt: "not a date" },
+      { ...good, movedAt: undefined },
+      { ...good, toTenantId: good.fromTenantId },
+      { ...good, newLeadId: good.oldLeadId },
+    ];
+    for (const b of bad) assert.equal(parseLeadMovedData(b), null, JSON.stringify(b));
   });
 });
