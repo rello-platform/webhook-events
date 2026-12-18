@@ -130,6 +130,15 @@ export const WEBHOOK_EVENTS = [
     // `ProductDataDeletionDueData` below. PathfinderPro reports its outcome to
     // Rello's POST /api/v1/pathfinder-pro/product-data-deleted.
     "billing.product_data_deletion_due",
+    // RE-6 (v0.12.0, Home Insight KA 1137, 2026-12-17) — a sponsored agent moved
+    // from the loan officer's tenant to the agent's own tenant, and one of the
+    // agent's own leads was copied there with a new id. Rello sends this from the
+    // loan officer's tenant to Home Scout before it removes the original, so Home
+    // Scout re-keys what it holds for (oldLeadId, fromTenantId) to (newLeadId,
+    // toTenantId): rate alerts, saved listings and searches, sessions. Rello
+    // removes the original only after every active Home Scout endpoint of that
+    // tenant has taken this delivery. Delivery `data` is `LeadMovedData` below.
+    "lead.moved",
 ];
 /**
  * Canonical event → declarative entry, keyed by the literal union for
@@ -229,6 +238,12 @@ export const EXACT_REGISTRY = {
     // for a PathfinderPro product executes (held, then not held).
     "billing.product_data_deletion_due": {
         event: "billing.product_data_deletion_due",
+        lifecycle: "active",
+    },
+    // RE-6 — Rello-emitted to Home Scout when an agent's own lead is copied to
+    // the agent's own tenant, before the original is removed.
+    "lead.moved": {
+        event: "lead.moved",
         lifecycle: "active",
     },
 };
@@ -339,6 +354,38 @@ export function parseProductDataDeletionDueData(raw) {
         productDeletionId: r.productDeletionId,
         keepForProducts: [...r.keepForProducts],
         held: r.held,
+    };
+}
+// ---------------------------------------------------------------------------
+// lead.moved — the delivery body (v0.12.0, RE-6)
+// ---------------------------------------------------------------------------
+/** The event literal, typed as a canonical event. */
+export const LEAD_MOVED_EVENT = "lead.moved";
+/**
+ * The body, or `null` when it is not the agreed shape (a missing, empty or
+ * wrong-typed field, an unparseable movedAt, the same tenant or the same lead
+ * on both sides). A receiver ignores a `null` with a log and re-keys nothing.
+ * Keys outside the shape are dropped.
+ */
+export function parseLeadMovedData(raw) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+        return null;
+    const r = raw;
+    if (!nonEmptyString(r.oldLeadId) || !nonEmptyString(r.newLeadId))
+        return null;
+    if (!nonEmptyString(r.fromTenantId) || !nonEmptyString(r.toTenantId) || !nonEmptyString(r.sponsorshipId))
+        return null;
+    if (!nonEmptyString(r.movedAt) || Number.isNaN(Date.parse(r.movedAt)))
+        return null;
+    if (r.oldLeadId === r.newLeadId || r.fromTenantId === r.toTenantId)
+        return null;
+    return {
+        oldLeadId: r.oldLeadId,
+        newLeadId: r.newLeadId,
+        fromTenantId: r.fromTenantId,
+        toTenantId: r.toTenantId,
+        sponsorshipId: r.sponsorshipId,
+        movedAt: r.movedAt,
     };
 }
 //# sourceMappingURL=index.js.map

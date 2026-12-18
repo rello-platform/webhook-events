@@ -26,7 +26,7 @@
  * the SOURCE of the `WebhookEvent` union — it stays byte-identical to the set
  * Rello shipped so the migration is behavior-neutral.
  */
-export declare const WEBHOOK_EVENTS: readonly ["lead.created", "lead.updated", "lead.deleted", "lead.scored", "lead.tag_added", "lead.tag_removed", "pipeline.stage_changed", "task.created", "task.completed", "journey.enrolled", "journey.completed", "journey.exited", "messaging.sent", "messaging.delivered", "messaging.failed", "messaging.inbound", "messaging.bounced", "thread.created", "thread.archived", "agent.created", "agent.updated", "agent.deactivated", "agent.profile_updated", "credits.purchase.completed", "rello.meeting_booked", "rello.meeting_completed", "rello.meeting_canceled", "rello.meeting_no_show", "rate.changed", "rello.lead_phone_disconnected", "home-scout.referral_submitted", "rello.home_purchased", "rello.home_sold", "rates.refreshed", "billing.product_data_deletion_due"];
+export declare const WEBHOOK_EVENTS: readonly ["lead.created", "lead.updated", "lead.deleted", "lead.scored", "lead.tag_added", "lead.tag_removed", "pipeline.stage_changed", "task.created", "task.completed", "journey.enrolled", "journey.completed", "journey.exited", "messaging.sent", "messaging.delivered", "messaging.failed", "messaging.inbound", "messaging.bounced", "thread.created", "thread.archived", "agent.created", "agent.updated", "agent.deactivated", "agent.profile_updated", "credits.purchase.completed", "rello.meeting_booked", "rello.meeting_completed", "rello.meeting_canceled", "rello.meeting_no_show", "rate.changed", "rello.lead_phone_disconnected", "home-scout.referral_submitted", "rello.home_purchased", "rello.home_sold", "rates.refreshed", "billing.product_data_deletion_due", "lead.moved"];
 /** The canonical outbound webhook event type — byte-identical to today's 28. */
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
 /** Lifecycle of a canonical webhook event. */
@@ -134,4 +134,32 @@ export interface ProductDataDeletionDueData {
  * "delete everything". Keys outside the shape are dropped.
  */
 export declare function parseProductDataDeletionDueData(raw: unknown): ProductDataDeletionDueData | null;
+/** The event literal, typed as a canonical event. */
+export declare const LEAD_MOVED_EVENT: "lead.moved";
+/**
+ * The `data` of a `lead.moved` delivery. Sent on the loan officer's tenant
+ * (`fromTenantId`) endpoint. The same person now has a new lead id in another
+ * tenant; the old id is removed from Rello after this delivery is taken.
+ */
+export interface LeadMovedData {
+    /** The lead id in the loan officer's tenant, which Rello removes next. */
+    oldLeadId: string;
+    /** The copy's lead id in the agent's tenant. */
+    newLeadId: string;
+    /** The loan officer's tenant (where the endpoint is). */
+    fromTenantId: string;
+    /** The agent's own tenant. */
+    toTenantId: string;
+    /** Rello's HomeInsightSponsorship id: one move, the receiver's grouping key. */
+    sponsorshipId: string;
+    /** When the move committed (ISO 8601). */
+    movedAt: string;
+}
+/**
+ * The body, or `null` when it is not the agreed shape (a missing, empty or
+ * wrong-typed field, an unparseable movedAt, the same tenant or the same lead
+ * on both sides). A receiver ignores a `null` with a log and re-keys nothing.
+ * Keys outside the shape are dropped.
+ */
+export declare function parseLeadMovedData(raw: unknown): LeadMovedData | null;
 //# sourceMappingURL=index.d.ts.map
